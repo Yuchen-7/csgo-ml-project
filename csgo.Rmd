@@ -1,0 +1,607 @@
+---
+title: "Predicting Player Impact in CS:GO"
+subtitle: "Using Machine Learning Models and Social Media Data to Predict the player's competitive performance in CS:GO"
+author: "Yuchen Zhu"
+date: "UCSB Winter 2024"
+output:
+  html_document:
+      css: styles.css
+      toc: true
+      toc_float: true
+      code_folding: show
+---
+
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE,
+                      message = FALSE,
+                      warning = FALSE,
+                      tidy = TRUE)
+```
+
+
+
+# Introduction
+The purpose of this project is to develop a model for predicting a player's impact in a professional match.
+<div align="center">
+![](image/01.jpg){width="377"}
+</div>
+
+
+## What Is CS:GO?
+Counter-Strike: Global Offensive (CS:GO) is a renowned multiplayer first-person shooter video game developed by Valve and Hidden Path Entertainment. It is the fourth game in the Counter-Strike series and was released in August 2012. In CS:GO, players join either the Terrorist or Counter-Terrorist team and complete objectives, such as securing a location to plant or defuse a bomb and rescuing or guarding hostages. The game is celebrated for its competitive gameplay and has a vibrant professional esports scene. 
+<div align="center">
+![](image/02.png){width="700"}
+</div>
+
+## What Are We Going to Do?
+Professional CS:GO is a global competitive scene where elite players from around the world form teams to compete in high-stakes tournaments. These players are known for their strategic depth, quick reflexes, and precise skills.
+<div align="center">
+![](image/03.jpg){width="800"}
+</div>
+
+This project aims to delve into a dataset from professional CS:GO matches to predict players' impact scores—key indicators of their performance and effectiveness in professional competitions. We will apply advanced machine learning techniques to uncover how various in-game statistics, such as kill-death ratio, map performance, and team roles, can predict a player's impact. The intention is to pinpoint critical factors that drive success at the highest levels of CS:GO play, thereby enhancing our understanding of what contributes to a professional player's impact on the game.
+
+## Why Are We Going to Do This?
+The goal is to create a robust predictive model that can assist teams and analysts in making informed decisions about player strategy and team composition. The findings could potentially be used to scout talent and understand the dynamics that contribute to a player's success in CS:GO.
+<div align="center">
+![](image/04.png){width="650"}
+</div>
+
+
+# Exploring Our Data
+## Loading Packages and Data
+We will first load and look at the data.
+```{r echo=FALSE}
+library(corrplot)  # for the correlation plot
+library(discrim)  # for linear discriminant analysis
+library(corrr)   # for calculating correlation
+library(knitr)   # to help with the knitting process
+library(MASS)    # to assist with the markdown processes
+library(tidyverse)   # using tidyverse and tidymodels for this project mostly
+library(tidymodels)
+library(ggplot2)   # for most of our visualizations
+library(ggrepel)
+library(vip)         # for variable importance 
+library(janitor)     # for cleaning out our data
+library(stringr)    # for matching strings
+library(dplyr)     # for basic r functions
+library(yardstick) # for measuring certain metrics
+library(scales)
+library(xgboost)
+tidymodels_prefer()
+```
+```{r}
+# loading the data
+ csgo <- read.csv("data/hltv_csgo.csv")
+
+# cleaning predictor names
+csgo <- clean_names(csgo)
+
+# Calling head() to see the first few rows
+csgo %>%
+  head()
+```
+This data was taken from the Kaggle data set [CSGO Pro Players Dataset](https://www.kaggle.com/datasets/sadmadlad/csgo-pro-players-dataset) and it was scraped from the official leading online resource for CSGO [HLTV](https://www.hltv.org/).                                                                    
+
+## Tidying the Data
+Let's get a sense of the scale of that data!
+```{r}
+# Calling dim() to see how many rows and columns
+dim(csgo)
+```
+The data set contains 803 rows and 20 columns. This means we have 801 professional players and 20 variables. impact is our response, but there are some predictor variables that are irrelevant for predicting our response variable, so we can narrow down the predictor variables.                                                
+
+From the data, we can see that some variables are not important for us to predict our response, such as player's nickname(nick), which country they are from, the Website for statistics on professional players, and what team they are in. Thus, these 4 columns can be dropped.                                                                        
+Now, let’s filter out all those unwanted variables and our dataset will be ready for further tidying!
+```{r}
+csgo <- csgo %>%
+   select(-nick, -country, -stats_link, -teams) %>%
+  clean_names()
+head(csgo)
+```
+Now we have 16 columns which is 16 variables(1 response and 15 predictors)!
+
+## Describing the Predictors
+
+By removing unnecessary variables, we can better understand what each of the predictors we will use represents. The meaning of each predictor is given as following:      
+
+*   **`maps_played`**: Total maps played by the player.
+*   **`rounds_played`**: Total rounds played by the player.
+*   **`kd_difference`**: Kill-Death difference.
+*   **`kd_ratio`**: Kill-Death ratio of the player.
+*   **`rating`**: Average rating of the player.
+*   **`total_kills`**:  Total kills of the player in competitive play.
+*   **`headshot_percentage`**: Headshot percentage of the player.
+*   **`total_deaths`**: Total deaths of the player in competitive play.
+*   **`grenade_damage_per_round`**: Average utility damage (using Molotov, HE grenade etc.) done by the player per round.
+*   **`kills_per_round`**:  Kills per round of the player.
+*   **`assists_per_round`**: Assists per round of the player. Assist only counts when the player does 41 damage or more to the opponent and the other player kills the opponent.
+*   **`deaths_per_round`**: deaths per round of the player.
+*   **`teammate_saved_per_round`**: Average number of teammates saved per round by the player.
+*   **`saved_by_teammate_per_round`**: Average number of times the player was saved by his/her teammate.
+*   **`kast`**: According to HLTV: "Percentage of rounds in which the player either had a Kill, Assist, Survived or was Traded."
+
+
+# Exploratory Data Analysis
+
+## Missing Data
+```{r}
+summary(csgo)
+```
+We can see that there is no missing value in our dataset, so let's see some visual EDAs.
+
+## Visual EDA
+
+Now let's explore the relationships between some select variables with the outcome as well as with each other!
+
+### Kill-Death Ratio   
+
+The KD ratio is a crucial metric in CS:GO, as it reflects a player's ability to make impactful plays without dying. 
+```{r}
+ggplot(csgo, aes(x = kd_ratio)) + 
+  geom_histogram(bins = 100, fill = "blue") +
+  labs(title = "Distribution of KD Ratios", x = "KD Ratio", y = "Frequency")
+```
+The histogram presents a clear visualization of the KD (Kill-Death) Ratio distribution for CS:GO players. Most players have a KD Ratio clustered around 1.0, indicating a balanced number of kills and deaths. The distribution is right-skewed, suggesting that while the majority of players have similar performance, there is a subset of players with significantly higher KD Ratios, highlighting their exceptional in-game performance and efficiency in securing kills over deaths. The presence of players with a KD Ratio lower than 1 also illustrates the competitive variability within the dataset.
+
+### Impact vs Total Kills
+
+Let's generate a scatter plot, investigates the relationship between players' total kills and their impact scores in professional CS:GO matches.
+```{r}
+ggplot(csgo, aes(x = total_kills, y = impact)) +
+  geom_point() +
+  labs(title = "Impact vs Total Kills",
+       x = "Total Kills",
+       y = "Impact")
+```
+Each point represents a player, with the horizontal axis indicating the number of kills and the vertical axis showing the impact score. This visualization helps to identify potential trends or correlations between a player’s aggressiveness, as indicated by their kills, and their overall influence on the game’s outcome, as measured by the impact score. 
+
+The plot shows a dispersed spread of data points without a clear or strong linear pattern. While there is some indication that players with higher total kills may have higher impact scores, the wide spread suggests that total kills are not the sole predictor of a player’s impact. This indicates that while proficiency in securing kills is important, other factors also play a significant role in determining a player's overall impact in professional CS:GO matches.
+
+
+### Impact Score by Maps Played
+
+This visualization provides a boxplot overview of the impact scores categorized by the number of maps played. By segmenting the data into bins, we gain clarity on the distribution and central tendencies of impact scores within different levels of gameplay experience, as reflected by the range of maps played.
+
+```{r}
+csgo_fixed <- csgo %>%
+  mutate(maps_played_bin = cut(maps_played, breaks = quantile(maps_played, probs = seq(0, 1, 0.1)), include.lowest = TRUE))
+
+ggplot(csgo_fixed, aes(x = maps_played_bin, y = impact)) +
+  geom_boxplot() +
+  labs(title = "Impact Score by Binned Maps Played",
+       x = "Binned Maps Played",
+       y = "Impact Score") +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+``` 
+The boxplot series displays a relatively stable median impact score across the various bins of maps played, suggesting that the number of maps played does not significantly influence the median impact score. However, the spread of scores, indicated by the interquartile range, seems to widen slightly as the number of maps played increases, hinting at greater variability in impact scores among players with more extensive experience. 
+
+
+### Correlation Plot
+
+This correlation plot provides a comprehensive view of the relationships between various in-game performance metrics for CS:GO players. Each cell represents the correlation coefficient between two variables, ranging from -1 to 1. Blue circles denote positive correlations, while red circles indicate negative correlations. The size and color intensity of the circles increase with the strength of the correlation.
+
+```{r}
+cor_matrix <- cor(csgo[, sapply(csgo, is.numeric)])
+corrplot(cor_matrix, method = "circle", 
+         tl.cex = 0.6, tl.col = "black", tl.srt = 45, 
+         addCoef.col = NA, number.cex = 0.5)
+```
+A stronger positive correlation is visible between 'rounds_played' and 'maps_played', suggesting that players who have played more rounds also tend to have played more maps.                                                                                                         
+There is also a notable positive correlation between 'impact' and 'kills_per_round', which could imply that players with higher kills per round tend to have a higher impact score.                                                                                               
+Conversely, 'deaths_per_round' has a negative correlation with 'impact', indicating that players with fewer deaths per round generally have a higher impact in the game.
+
+
+### Rating
+
+Let's use bar plot to identifying the most common ratings and observing the distribution.
+```{r}
+ggplot(csgo, aes(x = factor(rating))) +
+  geom_bar(fill = "dodgerblue") +
+  theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust=1)) +
+  labs(title = "Bar Plot of Player Ratings", x = "Rating", y = "Count")
+```
+The ratings are approximately normally distributed, with the bulk of the data clustering around the mean rating score, which slightly exceeds 1.0. Given that a player’s impact score is a pivotal measure of their influence in a match, the normal distribution of ratings implies that most players contribute similarly to their team's performance, with outliers potentially representing key influencers or underperformers. 
+
+# Setting Up Models
+
+Now we have a better idea of how most important variables affect the player's impact, we can finally move on to set up our models.   
+We will randomly split our data into training and testing sets, creating the recipe, and creating folds for k-fold cross validation.
+
+## Data Split
+When we are setting our models, we first need to split our data into separate datasets. One is the training set, it will be used to train our models. One is testing set, it will be saved till the end and used only once when we actually test our models. First thing is to set up a seed, that can make sure our random split can be reproduced every time we train our models. Then I decide to split our dataset in 75/25 split, which means 75% of the data will go towards the training set and 25% of the data will go towards the testing set.                                                                                 
+Now, let's perform the split!
+
+```{r}
+# Setting the seed for reproducibility
+set.seed(7777)
+
+# Splitting the data (75/25 split, stratify on capture rate)
+csgo_split <- initial_split(csgo, prop = 0.75, strata = "impact")
+# Extract the training data
+csgo_train <- training(csgo_split)
+# Extract the testing data
+csgo_test <- testing(csgo_split)
+```
+Let's make sure our dataset was split correctly.
+```{r}
+nrow(csgo_train)/nrow(csgo)
+```
+```{r}
+nrow(csgo_test)/nrow(csgo)
+```
+The training set has about 75% of the data and the testing set has about 25% of the data. So, the data was split correctly between the training and testing sets.
+
+## Building Our Recipe
+This recipe is designed to preprocess the dataset for our machine learning model. It standardizes the predictive variables to have a mean of zero and a standard deviation of one, ensuring that variables with larger scales do not unduly influence the model. Centering the predictors around zero is a common practice for many algorithms that are sensitive to the scale of variables, such as regularized regression models or models that use distance calculations. This recipe, therefore, sets the groundwork for a more robust and accurate modeling process by treating all predictors equally in terms of scale.
+```{r}
+csgo_recipe <- recipe(impact ~ ., data = csgo_train) %>%
+  step_center(all_predictors()) %>%  
+  step_scale(all_predictors())      
+```
+
+## K-Fold Cross Validation
+We will create 10 folds to conduct k-fold (10-fold in our case) stratified cross validation. 
+```{r}
+csgo_folds <- vfold_cv(csgo_train, v = 10, strata = "impact")
+```
+
+# Building Model
+It is now finally time to build our models! Since the models take a very long time to run, I need to save the results from each of the models to avoid rerunning the models every time. Our ensemble includes five distinctive approaches: Boost Trees, K-Nearest Neighbors, Elastic Net, Random Forest, and Lasso Regression. Each model brings its own strengths and nuances to the table, providing a rich comparative analysis.
+
+We will be employing Root Mean Square Error (RMSE) as our evaluation metric, which measures the average magnitude of the errors between our model's predictions and the actual data. RMSE is a standard and widely used metric because it gives a relatively high weight to large errors, meaning that models are penalized more for larger mistakes. This makes RMSE particularly useful when large errors are undesirable in our predictive tasks.
+
+The goal is to fine-tune these models using K-Fold Cross Validation to ensure that our evaluations are robust and not overly fitted to a particular subset of the data. By rigorously tuning and comparing across these models using RMSE, we aim to unveil the most accurate and reliable approach for predicting the impactful performance of professional CS:GO players.
+
+
+## Fitting models
+
+* STEP 1: specifying the model, the parameters, the engine the model comes from, and the mode.
+```{r}
+# BOOSTED TREES
+boosted_mod <- boost_tree(trees = tune(),
+                           learn_rate = tune(),
+                           min_n = tune()) %>%
+  set_engine("xgboost") %>%
+  set_mode("regression")
+
+# K-Nearest Neighbors Model
+knn_mod <- nearest_neighbor(neighbors = tune()) %>% 
+  set_engine("kknn") %>% 
+  set_mode("regression")
+
+# Elastic Net Model
+elastic_mod <- linear_reg(penalty = tune(), mixture = tune()) %>% 
+  set_mode("regression") %>% 
+  set_engine("glmnet")
+
+# Random Forest Model
+rf_mod <- rand_forest(mtry = tune(), trees = tune(), min_n = tune()) %>% 
+  set_engine("ranger", importance = "impurity") %>% 
+  set_mode("regression")
+
+# Lasso Regression Model
+lasso_mod <- linear_reg(penalty = tune(), mixture = 1) %>% 
+  set_mode("regression") %>% 
+  set_engine("glmnet")
+```
+
+* STEP 2: Set up the workflow for the model and add the model and the recipe.
+```{r}
+# BOOSTED TREES
+boosted_workflow <- workflow() %>% 
+  add_recipe(csgo_recipe) %>% 
+  add_model(boosted_mod)
+
+# K-NEAREST NEIGHBORS
+knn_workflow <- workflow() %>% 
+  add_model(knn_mod) %>% 
+  add_recipe(csgo_recipe)
+
+# Elastic Net Model
+elastic_workflow <- workflow() %>% 
+  add_recipe(csgo_recipe) %>% 
+  add_model(elastic_mod)
+
+# Random Forest Model
+rf_workflow <- workflow() %>% 
+  add_recipe(csgo_recipe) %>% 
+  add_model(rf_mod)
+
+# Lasso Regression Model
+lasso_workflow <- workflow() %>% 
+  add_recipe(csgo_recipe) %>% 
+  add_model(lasso_mod)
+```
+
+* STEP 3: Create a tuning grid
+```{r}
+# BOOSTED TREES
+boosted_grid <- grid_regular(trees(range = c(5, 200)), learn_rate(range = c(0.01,0.1), trans = identity_trans()), min_n(range = c(40, 60)), levels = 5)
+
+# K-NEAREST NEIGHBORS
+knn_grid <- grid_regular(neighbors(range = c(1,15)), levels = 5)
+
+# Elastic Net Model
+elastic_grid <- grid_regular(penalty(range = c(-5, 5)), mixture(range = c(0,1)), levels = 10)
+
+# Random Forest Model
+rf_parameter_grid <- grid_regular(mtry(range = c(2, 7)), trees(range = c(200,600)), min_n(range = c(10,20)), levels = 8)
+
+# Lasso Regression Model
+lasso_grid <- grid_regular(penalty(range = c(0.001, 1)), levels = 10)
+```
+
+* STEP 4: Tune the model
+```{r}
+# BOOSTED TREES
+boosted_tune_res <- tune_grid(
+  boosted_workflow,
+  resamples = csgo_folds,
+  grid = boosted_grid
+)
+
+# K-NEAREST NEIGHBORS
+knn_tune <- tune_grid(
+    knn_workflow,
+    resamples = csgo_folds,
+    grid = knn_grid
+)
+
+# Elastic Net Model
+elastic_tune <- tune_grid(
+  elastic_workflow,
+  resamples = csgo_folds,
+  grid = elastic_grid
+)
+
+# Lasso Regression Model
+lasso_tune <- tune_grid(
+  lasso_workflow, 
+  resamples = csgo_folds,
+  grid = lasso_grid
+)
+
+
+# Random Forest Model
+rf_tune_res <- tune_grid(
+  rf_workflow,
+  resamples = csgo_folds,
+  grid = rf_parameter_grid
+)
+```
+
+* STEP 5: Save the tuned models to an RDS file 
+```{r}
+# BOOSTED TREES
+write_rds(boosted_tune_res, file = "data/tuned_models/boosted.rds")
+
+# K NEAREST NEIGHBORS
+write_rds(knn_tune, file = "data/tuned_models/knn.rds")
+
+# ELASTIC NET
+write_rds(elastic_tune, file = "data/tuned_models/elastic.rds")
+
+# LASSO REGRESSION
+write_rds(lasso_tune, file = "data/tuned_models/lasso.rds")
+
+# RANDOM FOREST
+write_rds(rf_tune_res, file = "data/tuned_models/rf.rds")
+```
+
+* STEP 6: Load back in the saved files
+```{r}
+# BOOSTED TREES
+boosted_tuned <- read_rds(file = "data/tuned_models/boosted.rds")
+
+# K NEAREST NEIGHBORS
+knn_tuned <- read_rds(file = "data/tuned_models/knn.rds")
+
+# ELASTIC NET
+elastic_tuned <- read_rds(file = "data/tuned_models/elastic.rds")
+
+# LASSO REGRESSION
+lasso_tuned <- read_rds(file = "data/tuned_models/lasso.rds")
+
+# RANDOM FOREST
+rf_tuned <- read_rds(file = "data/tuned_models/rf.rds")
+```
+
+* STEP 7: Collect the metrics & RMSE
+```{r}
+# BOOSTED TREES
+boosted_rmse <- collect_metrics(boosted_tuned) %>% 
+  arrange(mean) %>% 
+  slice(1)
+
+# K NEAREST NEIGHBORS
+knn_rmse <- collect_metrics(knn_tuned) %>% 
+  arrange(mean) %>% 
+  slice(1)
+
+# ELASTIC NET
+elastic_rmse <- collect_metrics(elastic_tuned) %>% 
+  arrange(mean) %>% 
+  slice(1)
+
+# LASSO REGRESSION
+lasso_rmse <- collect_metrics(lasso_tuned) %>% 
+  arrange(mean) %>% 
+  slice(1)
+
+# RANDOM FOREST
+rf_rmse <- collect_metrics(rf_tuned) %>% 
+  arrange(mean) %>% 
+  slice(1)
+```
+
+# Model Results
+let's compare the results of all of our models and see which ones performed the best!
+```{r}
+final_compare_tibble <- tibble(Model = c("Boost Trees","K Nearest Neighbors", "Elastic Net", "Lasso Regression",  "Random Forest"), RMSE = c(boosted_rmse$mean,   knn_rmse$mean, elastic_rmse$mean, lasso_rmse$mean, rf_rmse$mean))
+
+final_compare_tibble <- final_compare_tibble %>% 
+  arrange(RMSE)
+
+final_compare_tibble
+```
+visualization of these results:
+```{r}
+all_models <- data.frame(Model = c("Boost Trees","K Nearest Neighbors", "Elastic Net", "Lasso Regression",  "Random Forest"), RMSE = c(boosted_rmse$mean,   knn_rmse$mean, elastic_rmse$mean, lasso_rmse$mean, rf_rmse$mean))
+
+ggplot(all_models, aes(x=Model, y=RMSE)) +
+  geom_bar(stat = "identity", aes(fill = Model)) +
+  scale_fill_manual(values = c("blue", "blue", "blue", "blue", "blue")) +
+  theme(legend.position = "none") +
+  labs(title = "Comparing RMSE by Model")
+```
+The summary table above presents the Root Mean Square Error (RMSE) values for a collection of machine learning models applied to the CS:GO dataset. The RMSE is a measure of the average error magnitude between predicted impact scores and the actual values, providing an indication of model accuracy. In this case, the RMSE values are notably low across all models, with Boost Trees displaying the smallest RMSE, suggesting a high level of predictive accuracy. The Random Forest and Elastic Net models also exhibit commendable performance with slightly higher RMSEs. 
+
+## Model Autoplots
+Model Autoplots serve as a pivotal visualization tool within the R ecosystem, enhancing the interpretability of complex machine learning model tuning. This powerful feature grants analysts the ability to graphically depict how various hyperparameters influence a model's predictive performance. Specifically, these autoplot visualizations focus on the RMSE metric, offering a clear and intuitive representation of error magnitude. Lower RMSE values are indicative of a model's superior performance, demonstrating closer alignment between predicted outcomes and actual results. Through these plots, we gain actionable insights into the optimal configuration of model parameters, thereby guiding the refinement of machine learning models for enhanced accuracy in predicting CS:GO player impact scores.
+
+
+### Random Forest
+```{r}
+autoplot(rf_tuned, metric = 'rmse')
+```
+
+The provided autoplot displays the Random Forest model's RMSE across varying hyperparameters, specifically the number of decision trees and minimal node sizes. The plot indicates a stable RMSE throughout the range of trees, showing that increasing the number of trees doesn't substantially enhance predictive performance, which can be critical for computational resources. Equally, changes in the minimal node size show negligible differences in RMSE, suggesting that the model's accuracy is not significantly influenced by this parameter within the tested values. This stability implies that a less complex model with fewer trees may yield similar accuracy, offering an advantage in terms of computational efficiency. Such insights are invaluable when considering the trade-offs between model complexity, performance, and operational costs in practical applications.
+
+### Elastic Net
+```{r}
+autoplot(elastic_tuned, metric = 'rmse')
+```
+The autoplot shown depicts the tuning results for an Elastic Net model, plotting the RMSE against varying levels of regularization. Each line represents a different proportion of the Lasso penalty in the Elastic Net mix, ranging from pure Ridge (0) to pure Lasso (1). As the amount of regularization increases, the RMSE initially decreases, reflecting an improvement in model performance due to the penalization of complexity. However, there is a threshold beyond which further regularization leads to a deterioration in performance, as indicated by the increase in RMSE, particularly at the higher end of the regularization spectrum. The plot highlights the importance of balancing the amount of Lasso and Ridge regularization to achieve optimal model performance, with mid-range values of the Lasso penalty proportion appearing to yield the most favorable RMSE outcomes. This demonstrates the trade-off inherent in Elastic Net regularization between bias and variance, underscoring the need for careful hyperparameter tuning to tailor the model to the specific characteristics of the data.
+
+### Boost Trees
+```{r}
+autoplot(boosted_tuned, metric = 'rmse')
+```
+
+The provided autoplot illustrates the tuning process of a boosted tree model, which shows a significant trend where the RMSE declines as the number of trees increases, indicative of the model's growing capacity to fit the data with additional complexity. Different lines on the plot represent various minimal node sizes, a parameter that governs the granularity of the model, with the lines converging as the number of trees rises, pointing to a diminishing impact of this parameter with a sufficient number of trees. This convergence of RMSE across minimal node sizes at higher tree counts suggests that the model is less sensitive to this parameter when it has enough trees to adequately capture the data's structure. Furthermore, the learning rate, which controls the step size in updating the model with each additional tree, shows that lower learning rates lead to a steady decrease in RMSE, highlighting their role in preventing overfitting by enabling the model to learn gradually. The lowest RMSE achieved signifies an effectively tuned model that has managed to balance bias and variance adeptly, harnessing just the right amount of regularization to generalize well without memorizing the training data, a balance that is critical in the predictive modeling of complex datasets such as those in competitive gaming analysis.
+
+# Results of the Best Model
+
+## Performance on the Folds
+The Boost Trees performed the best out of all 5 of our models. Let's see what the tuned parameters were chosen.
+```{r}
+boosted_rmse
+```
+Boost Trees #78 with 102 trees, a minimal node size of 40 performed the best with an RMSE of 0.04585178!
+
+## Fitting to Training Data
+Take the best model from the tuned boost tree and fit it to the training data.
+```{r}
+# Fitting to the training data
+best_bt_train <- select_best(boosted_tuned, metric = 'rmse')
+bt_final_workflow_train <- finalize_workflow(boosted_workflow, best_bt_train)
+bt_final_fit_train <- fit(bt_final_workflow_train, data = csgo_train)
+
+# Save
+write_rds(bt_final_fit_train, file = "data/bt_final/bt_final_train.rds")
+```
+
+## Testing the Model
+It’s time to test our boost tree model to see how it performs on our the testing data set.
+```{r}
+# Loading in the training data fit
+bt_final_fit_train <- read_rds(file = "data/bt_final/bt_final_train.rds")
+
+# Creating the predicted vs. actual value tibble
+csgo_tibble <- predict(bt_final_fit_train, new_data = csgo_test %>% select(-impact))
+csgo_tibble <- bind_cols(csgo_tibble, csgo_test %>% select(impact))
+# Save
+write_rds(csgo_tibble, file = "data/bt_final/final_model.rds")
+```
+```{r}
+# Load in final model
+csgo_tibble <- read_rds(file = "data/bt_final/final_model.rds")
+
+# Indicating the desired metric
+csgo_metric <- metric_set(rmse)
+
+# Collecting the rmse of the model on the testing data
+csgo_tibble_metrics <- csgo_metric(csgo_tibble, truth = impact, estimate = .pred)
+csgo_tibble_metrics
+```
+Our boosted tree model has been rigorously tested against an unseen testing dataset, yielding a Root Mean Square Error (RMSE) of 0.04278073. This result demonstrates a strong alignment with the model's training performance, indicating that our model has successfully captured the underlying patterns of the data without overfitting. The low RMSE in the testing phase underscores the model's robust predictive accuracy and reliability, confirming its potential for deployment in applications requiring precise impact score predictions for CS:GO players. This careful balance of fitting complexity and predictive power highlights the effectiveness of our model tuning strategy and reaffirms the model's value in practical settings.
+
+Let's have a visualization of the predicted values versus the actual values:
+```{r}
+csgo_tibble %>% 
+  ggplot(aes(x = .pred, y = impact)) +
+  geom_point(alpha = 0.4) +
+  geom_abline(lty = 2) +
+  theme_grey() +
+  coord_obs_pred() +
+  labs(title = "Predicted Values vs. Actual Values")
+```
+
+The scatter plot showcases the relationship between the predicted and actual impact scores from our boosted tree model. The closeness of the data points to the dashed line, which represents a perfect prediction, illustrates a high degree of accuracy. While some variability is observed, the general clustering along this line of parity indicates the model's predictions are largely in agreement with the actual values. This visual validation of the model's performance affirms its effectiveness for predictive tasks in the CS:GO domain, and it underscores the potential utility of the model in applications such as player performance analysis and strategic decision-making. The congruence between predicted and actual impact scores, as depicted in this plot, reinforces the model's reliability and underscores the success of our tuning approach.
+
+## Variable Importance
+Let's see which variables are the most important in predicting the outcome.
+```{r}
+# Loading in the training data fit
+bt_final_fit_train <- read_rds(file = "data/bt_final/bt_final_train.rds")
+
+# Using the training fit to create the VIP because the model was not actually fit to the testing data
+bt_final_fit_train %>% 
+  extract_fit_engine() %>% 
+  vip(aesthetics = list(fill = "red3", color = "blue3"))
+```
+The bar chart provides a clear visualization of the variable importance analysis for the boosted tree model, indicating the relative significance of each predictor in the final model's decision-making process. It is evident that 'kills_per_round' stands out as the most influential variable, significantly impacting the predicted impact scores for CS:GO players. This is followed by other important factors such as 'headshot_percentage', 'deaths_per_round', and 'grenade_damage_per_round', which also contribute notably to the model's predictions. The prominence of these variables underscores the critical aspects of player performance that are predictive of their impact in the game. The visualization emphasizes the model's reliance on these specific in-game metrics to estimate player impact, reflecting the nuanced nature of competitive CS:GO where precision and tactical skills are key to a player's success.
+
+# Conclusion
+Throughout the course of this comprehensive project, we've embarked on a data-driven journey to unravel the factors contributing to a player's impact in competitive CS:GO matches. Through meticulous data preprocessing, exploratory analysis, and rigorous model tuning, we've constructed several predictive models, each fine-tuned to understand the subtleties of in-game performance metrics.
+
+Our investigation began with the aggregation and cleansing of a robust dataset, followed by an exploratory data analysis that illuminated key patterns and relationships within the variables. This foundational work paved the way for informed model selection and parameter tuning, ensuring that our predictions are rooted in the reality of the data.
+
+Among the suite of models developed, the boosted tree model emerged as a standout performer, achieving the lowest RMSE on our test dataset. This success is attributed to the model's ability to assimilate the complexities of the game mechanics and player behaviors, which it then distilled into a nuanced understanding reflected in its predictions.
+
+Delving deeper, variable importance analysis shed light on the most influential factors affecting a player's impact score. Notably, metrics such as kills per round, headshot percentage, and death per round were identified as critical predictors, aligning well with intuitive expectations of performance in CS:GO.
+
+In the culmination of our efforts, the visualizations of predicted versus actual values affirmed the model's accuracy and reliability. The close alignment along the line of parity in our plots confirmed the model's adeptness at generalizing from training data to unseen scenarios, a testament to the robustness of the methodologies applied.
+
+As we conclude, the implications of this project extend beyond mere prediction. The insights garnered have the potential to guide strategic decisions in player training, team composition, and game strategy, thus illustrating the transformative power of machine learning in competitive gaming analytics. The project not only demonstrated the application of sophisticated analytical techniques but also underscored the significance of a thoughtful, step-by-step approach to predictive modeling.
+
+In reflection, the journey has not only been about predicting impact scores but also about validating the fusion of data science and competitive gaming—a synergy that holds immense potential for future exploration and innovation.
+
+<div align="center">
+![](image/05.jpg){width="600"}
+</div>
+
+
+# Sources
+This data was taken from the Kaggle data set [CSGO Pro Players Dataset](https://www.kaggle.com/datasets/sadmadlad/csgo-pro-players-dataset) and it was scraped from the official leading online resource for CSGO [HLTV](https://www.hltv.org/).   
+
+All the images were taken from the [HLTV_galleries](https://www.hltv.org/galleries).
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
